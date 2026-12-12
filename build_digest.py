@@ -196,11 +196,11 @@ def render_html(paragraphs: dict[str, str], date_label: str) -> str:
       padding: 2.5rem 1.25rem 4rem;
       background: var(--bg);
       color: var(--fg);
-      font-family: Georgia, "Times New Roman", serif;
-      line-height: 1.65;
+      font-family: ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+      line-height: 1.7;
     }}
     main {{
-      max-width: 65ch;
+      max-width: 72ch;
       margin: 0 auto;
     }}
     header {{
@@ -208,27 +208,25 @@ def render_html(paragraphs: dict[str, str], date_label: str) -> str:
     }}
     time {{
       color: var(--muted);
-      font-family: system-ui, -apple-system, sans-serif;
-      font-size: 0.9rem;
+      font-size: 0.85rem;
     }}
     section {{
-      margin-bottom: 1.75rem;
+      margin-bottom: 1.85rem;
     }}
     h2 {{
-      margin: 0 0 0.4rem;
-      font-family: system-ui, -apple-system, sans-serif;
-      font-size: 1rem;
-      font-weight: 600;
-      letter-spacing: 0.02em;
+      margin: 0 0 0.45rem;
+      font-size: 0.95rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
     }}
     p {{
       margin: 0;
-      font-size: 1.05rem;
+      font-size: 0.95rem;
     }}
     a {{
       color: var(--link);
       text-decoration: underline;
-      text-underline-offset: 2px;
+      text-underline-offset: 3px;
     }}
   </style>
 </head>
@@ -242,6 +240,7 @@ def render_html(paragraphs: dict[str, str], date_label: str) -> str:
 </body>
 </html>
 """
+
 
 
 def main() -> None:
