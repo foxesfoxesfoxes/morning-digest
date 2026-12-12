@@ -36,13 +36,17 @@ jobs:
       - name: Build index.html
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python build_digest.py
+        run: |
+          python build_digest.py
+          mkdir -p public
+          mv index.html public/index.html
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: index.html
+          path: public
 
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
