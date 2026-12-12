@@ -23,7 +23,7 @@ TOPICS = [
 
 LOOKBACK_HOURS = 36
 MAX_ITEMS_PER_TOPIC = 8
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 def entry_timestamp(entry: Any) -> float | None:
