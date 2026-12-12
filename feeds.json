@@ -1,0 +1,33 @@
+{
+  "US News": [
+    "https://feeds.npr.org/1003/rss.xml",
+    "https://rss.nytimes.com/services/xml/rss/nyt/US.xml"
+  ],
+  "UK News": [
+    "https://feeds.bbci.co.uk/news/uk/rss.xml",
+    "https://www.theguardian.com/uk-news/rss"
+  ],
+  "Global News": [
+    "https://feeds.bbci.co.uk/news/world/rss.xml",
+    "https://www.theguardian.com/world/rss"
+  ],
+  "Economy": [
+    "https://feeds.bbci.co.uk/news/business/rss.xml",
+    "https://www.theguardian.com/uk/business/rss"
+  ],
+  "AI News": [
+    "https://simonwillison.net/atom/everything/",
+    "https://techcrunch.com/category/artificial-intelligence/feed/",
+    "https://arstechnica.com/tag/ai/feed/"
+  ],
+  "Cybersecurity": [
+    "https://krebsonsecurity.com/feed/",
+    "https://www.bleepingcomputer.com/feed/",
+    "https://feeds.feedburner.com/TheHackersNews"
+  ],
+  "Tech": [
+    "https://www.theverge.com/rss/index.xml",
+    "https://feeds.arstechnica.com/arstechnica/technology-lab",
+    "https://news.ycombinator.com/rss"
+  ]
+}
