@@ -23,7 +23,7 @@ TOPICS = [
 
 LOOKBACK_HOURS = 36
 MAX_ITEMS_PER_TOPIC = 8
-GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_MODEL = "gemini-3.8-flash"
 
 
 def entry_timestamp(entry: Any) -> float | None:
@@ -121,7 +121,7 @@ def generate_topic_paragraphs(
 
     prompt = (
         f"Today is {date_label}. Using ONLY the provided RSS items for each topic, "
-        "write ONE concise, informative paragraph (4-6 sentences) summarizing the main news "
+        "write ONE concise, informative paragraph (5-6 sentences covering key facts, context and implications) summarizing the main news "
         "for each of the 7 topics. Include 1-3 inline HTML links (<a href=\"...\">anchor text</a>) "
         "using ONLY exact URLs from that topic's items. Do not invent facts or URLs. "
         "If a topic has few items, summarize what is available accurately in one paragraph.\n\n"
