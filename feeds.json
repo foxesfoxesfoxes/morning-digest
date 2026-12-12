@@ -2,32 +2,57 @@
   "US News": [
     "https://feeds.npr.org/1003/rss.xml",
     "https://rss.nytimes.com/services/xml/rss/nyt/US.xml"
+    "https://reason.com/feed/"
+    "https://foxnews.com/rss"
+    "https://breitbart.com/rss"
   ],
   "UK News": [
     "https://feeds.bbci.co.uk/news/uk/rss.xml",
     "https://www.theguardian.com/uk-news/rss"
+    "https://www.telegraph.co.uk/rss.xml"
+    "https://www.gbnews.com/feeds/news/uk.rss"
   ],
   "Global News": [
     "https://feeds.bbci.co.uk/news/world/rss.xml",
     "https://www.theguardian.com/world/rss"
+    "https://www.aljazeera.com/xml/rss/all.xml"
+    "https://www.france24.com/en/rss"
+    "https://rss.dw.com/rdf/rss-en-all"
+    "https://www.bellingcat.com/feed/"
+    
   ],
   "Economy": [
     "https://feeds.bbci.co.uk/news/business/rss.xml",
     "https://www.theguardian.com/uk/business/rss"
+    "https://www.ft.com/?format=rss"
+    "https://www.economist.com/finance-and-economics/rss.xml"
+    "https://feeds.marketwatch.com/marketwatch/topstories/"
+    "https://www.bankofengland.co.uk/rss/news"
+    "https://www.federalreserve.gov/feeds/press_all.xml"
   ],
   "AI News": [
     "https://simonwillison.net/atom/everything/",
     "https://techcrunch.com/category/artificial-intelligence/feed/",
     "https://arstechnica.com/tag/ai/feed/"
+    "https://e-acc.ai/rss"
+    "https://simonwillison.net/atom/everything/"
+    "https://huggingface.co/blog/feed.xml"
+    "https://deepmind.google/blog/rss.xml"
+    "https://openai.com/news/rss.xml"
+    "https://blogs.nvidia.com/feed/"
   ],
   "Cybersecurity": [
     "https://krebsonsecurity.com/feed/",
     "https://www.bleepingcomputer.com/feed/",
     "https://feeds.feedburner.com/TheHackersNews"
+    "https://www.schneier.com/feed/atom/"
+    "https://therecord.media/feed"
+    "https://www.ncsc.gov.uk/api/1/services/v1/all-rss-feed.xml"
   ],
   "Tech": [
     "https://www.theverge.com/rss/index.xml",
     "https://feeds.arstechnica.com/arstechnica/technology-lab",
-    "https://news.ycombinator.com/rss"
+    https://hnrss.org/frontpage?points=150
+    "https://www.404media.co/rss/"
   ]
 }
