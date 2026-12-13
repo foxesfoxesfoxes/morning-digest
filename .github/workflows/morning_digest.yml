@@ -26,8 +26,9 @@ jobs:
         run: python build_digest.py
 
       - name: Deploy to Neocities
-        uses: bcomnes/deploy-to-neocities@v1.4.0
+        uses: bcomnes/deploy-to-neocities@v3.0.7
         with:
           api_key: ${{ secrets.NEOCITIES_API_KEY }}
           dist_dir: public
           cleanup: false
+
