@@ -5,228 +5,243 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import feedparser
 import requests
 
+FEEDS_FILE = Path("feeds.json")
+OUTPUT_HTML = Path("digest.html")
+
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
-MODEL_ID = "gemini-3.8-flash"
-FALLBACK_MODELS = ["gemini-3.6-flash"]
+NEOCITIES_API_KEY = os.environ["NEOCITIES_API_KEY"]
 
-FEEDS_PATH = Path("feeds.json")
-OUTPUT_DIR = Path(".")
-OUTPUT_HTML = OUTPUT_DIR / "index.html"
-
-TOPICS = [
-    "US News",
-    "UK News",
-    "Global News",
-    "Economy",
-    "AI News",
-    "Cybersecurity",
-    "Tech",
-]
-
-MAX_ITEMS_PER_FEED = 6
+MODELS = ["gemini-3.8-flash", "gemini-3.6-flash"]
 MAX_ITEMS_PER_TOPIC = 25
-REQUEST_TIMEOUT = 15
-GEMINI_TIMEOUT = 90
-USER_AGENT = "MorningDigestBot/1.0 (+https://github.com)"
-TRANSIENT_STATUS_CODES = {429, 500, 502, 503, 504}
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
 
-def clean_text(raw: str, max_len: int = 320) -> str:
-    if not raw:
-        return ""
-    text = re.sub(r"<[^>]+>", " ", raw)
-    text = html.unescape(text)
-    text = re.sub(r"\s+", " ", text).strip()
-    if len(text) > max_len:
-        text = text[: max_len - 1].rsplit(" ", 1)[0] + "…"
-    return text
+def load_feeds() -> dict[str, list[str]]:
+    if not FEEDS_FILE.exists():
+        raise FileNotFoundError(f"Missing {FEEDS_FILE}")
+    with FEEDS_FILE.open("r", encoding="utf-8") as f:
+        return json.load(f)
 
 
-def fetch_topic_items(feed_urls: list[str]) -> list[dict[str, str]]:
+def collect_topic_items(topic: str, urls: list[str]) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
-    seen_urls: set[str] = set()
+    seen_links: set[str] = set()
 
-    for url in feed_urls:
-        try:
-            resp = requests.get(
-                url,
-                headers={"User-Agent": USER_AGENT},
-                timeout=REQUEST_TIMEOUT,
-            )
-            resp.raise_for_status()
-            parsed = feedparser.parse(resp.content)
-        except Exception as exc:
-            print(f"[warn] Failed to fetch {url}: {exc}")
-            continue
+    for feed_url in urls:
+        parsed = feedparser.parse(feed_url)
+        source_title = (parsed.feed.get("title") or feed_url).strip()
 
-        for entry in parsed.entries[:MAX_ITEMS_PER_FEED]:
+        for entry in parsed.entries:
             link = (entry.get("link") or "").strip()
-            title = clean_text(entry.get("title") or "", max_len=180)
-            if not link or not title or link in seen_urls:
+            title = (entry.get("title") or "").strip()
+            if not link or not title or link in seen_links:
                 continue
 
-            summary = clean_text(
-                entry.get("summary") or entry.get("description") or "",
-                max_len=320,
+            summary_raw = (
+                entry.get("summary")
+                or entry.get("description")
+                or ""
             )
-            seen_urls.add(link)
+            summary_clean = re.sub(r"<[^>]+>", " ", summary_raw)
+            summary_clean = re.sub(r"\s+", " ", summary_clean).strip()
+
+            published = (
+                entry.get("published")
+                or entry.get("updated")
+                or ""
+            ).strip()
+
+            seen_links.add(link)
             items.append(
                 {
                     "title": title,
-                    "url": link,
-                    "summary": summary,
+                    "link": link,
+                    "source": source_title,
+                    "published": published,
+                    "snippet": summary_clean[:500],
                 }
             )
 
             if len(items) >= MAX_ITEMS_PER_TOPIC:
-                return items
+                break
+        if len(items) >= MAX_ITEMS_PER_TOPIC:
+            break
 
+    print(f"[info] {topic}: collected {len(items)} items")
     return items
 
 
-def request_gemini_with_retries(payload: dict) -> dict:
-    models_to_try = [MODEL_ID, *FALLBACK_MODELS]
-    last_error = ""
-
-    for model_name in models_to_try:
-        endpoint = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model_name}:generateContent?key={GEMINI_API_KEY}"
-        )
-        for attempt in range(1, 4):
-            try:
-                resp = requests.post(endpoint, json=payload, timeout=GEMINI_TIMEOUT)
-            except requests.RequestException as exc:
-                last_error = f"Gemini request error ({model_name}): {exc}"
-                if attempt < 3:
-                    wait_seconds = 5 * (2 ** (attempt - 1))
-                    print(
-                        f"[warn] {last_error} — retrying in {wait_seconds}s "
-                        f"(attempt {attempt}/3)"
-                    )
-                    time.sleep(wait_seconds)
-                    continue
-                print(f"[warn] {last_error}")
-                break
-
-            if resp.ok:
-                if model_name != MODEL_ID:
-                    print(f"[info] Generated summaries using fallback model {model_name}")
-                return resp.json()
-
-            last_error = (
-                f"Gemini API error {resp.status_code} ({model_name}): {resp.text}"
-            )
-            if resp.status_code in TRANSIENT_STATUS_CODES and attempt < 3:
-                wait_seconds = 5 * (2 ** (attempt - 1))
-                print(
-                    f"[warn] {last_error} — retrying in {wait_seconds}s "
-                    f"(attempt {attempt}/3)"
-                )
-                time.sleep(wait_seconds)
-            else:
-                print(f"[warn] {last_error}")
-                break
-
-    raise RuntimeError(last_error or "Gemini API failed after retries")
-
-
-def generate_summaries(
-    grouped_items: dict[str, list[dict[str, str]]], date_label: str
-) -> dict[str, str]:
-    prompt = (
-        f"Today is {date_label}. Using ONLY the provided RSS items for each topic, "
-        "write a thorough, informative briefing summarizing the main news for each of the 7 topics. "
-        "Do not restrict yourself to a single paragraph: write as much as needed (typically 2 to 4 concise paragraphs) "
-        "so major stories get proper context, key facts, and clear implications. "
-        "Group related stories together logically rather than listing every headline one by one. "
-        "Separate paragraphs within each topic with a blank line (\\n\\n). "
-        "Do not use bullet points, markdown headings, or bold headers. "
-        'Include inline HTML links (<a href="...">anchor text</a>) where helpful, '
-        "using ONLY exact URLs from that topic's items. Do not invent facts or URLs. "
-        "If a topic has few items, summarize what is available accurately without padding.\n\n"
-        f"ITEMS BY TOPIC:\n{json.dumps(grouped_items, indent=2)}"
+def build_prompt(topic: str, items: list[dict[str, str]]) -> str:
+    allowed_urls = [item["link"] for item in items]
+    articles_block = "\n".join(
+        f"- Title: {item['title']}\n"
+        f"  Source: {item['source']}\n"
+        f"  URL: {item['link']}\n"
+        f"  Snippet: {item['snippet']}"
+        for item in items
     )
 
-    response_schema = {
-        "type": "OBJECT",
-        "properties": {topic: {"type": "STRING"} for topic in TOPICS},
-        "required": TOPICS,
-        "propertyOrdering": TOPICS,
-    }
+    return f"""You are writing a sharp, high-signal morning news briefing for the topic: "{topic}".
 
-    payload = {
-        "contents": [
-            {
-                "role": "user",
-                "parts": [{"text": prompt}],
-            }
-        ],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "responseSchema": response_schema,
-        },
-    }
+Synthesize the most important developments from the articles below into a cohesive, readable briefing.
 
-    data = request_gemini_with_retries(payload)
-    try:
-        raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
-    except (KeyError, IndexError) as exc:
-        raise RuntimeError(f"Unexpected Gemini response structure: {data}") from exc
+CRITICAL RULES:
+1. Write 2 to 4 well-developed paragraphs (depending on how much substantive news is present), separated by double newlines (\\n\\n). Do NOT use bullet points, numbered lists, or markdown headings.
+2. Integrate inline markdown links naturally into the prose using the format [descriptive anchor text](URL).
+3. STRICT URL GROUNDING: Every single URL you include MUST be an exact, character-for-character match from the ALLOWED URLS list below. Never invent, shorten, modify, or guess URLs.
+4. Keep the tone objective, analytical, and concise—no filler introductions or sign-offs.
 
-    parsed = json.loads(raw_text)
-    result: dict[str, str] = {}
-    for topic in TOPICS:
-        content = (parsed.get(topic) or "").strip()
-        result[topic] = content or "No major updates available from today's feeds."
-    return result
+ALLOWED URLS:
+{chr(10).join(allowed_urls)}
+
+ARTICLES:
+{articles_block}
+"""
 
 
-def format_paragraphs(text: str) -> str:
-    blocks = [block.strip() for block in text.strip().split("\n\n") if block.strip()]
-    if not blocks:
-        return "<p>No major updates available from today's feeds.</p>"
-    return "\n      ".join(f"<p>{block}</p>" for block in blocks)
+def call_gemini_with_retry(prompt: str) -> str:
+    last_error: Exception | None = None
+
+    for model in MODELS:
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent?key={GEMINI_API_KEY}"
+        )
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.3,
+            },
+        }
+
+        for attempt in range(1, 5):
+            try:
+                resp = requests.post(endpoint, json=payload, timeout=60)
+                if resp.status_code in RETRYABLE_STATUS_CODES:
+                    wait = 2 ** attempt
+                    print(
+                        f"[warn] {model} returned {resp.status_code}; "
+                        f"retrying in {wait}s (attempt {attempt}/4)..."
+                    )
+                    time.sleep(wait)
+                    continue
+
+                resp.raise_for_status()
+                data: dict[str, Any] = resp.json()
+                candidates = data.get("candidates") or []
+                if not candidates:
+                    raise RuntimeError(f"No candidates returned from {model}: {data}")
+
+                parts = candidates[0].get("content", {}).get("parts") or []
+                text = "".join(p.get("text", "") for p in parts).strip()
+                if not text:
+                    raise RuntimeError(f"Empty response text from {model}")
+
+                return text
+
+            except requests.RequestException as exc:
+                last_error = exc
+                status = getattr(exc.response, "status_code", None)
+                if status in RETRYABLE_STATUS_CODES or status is None:
+                    wait = 2 ** attempt
+                    print(
+                        f"[warn] {model} request error ({exc}); "
+                        f"retrying in {wait}s (attempt {attempt}/4)..."
+                    )
+                    time.sleep(wait)
+                    continue
+                raise
+
+        print(f"[warn] Falling back from {model} to next model...")
+
+    raise RuntimeError(f"All Gemini models failed. Last error: {last_error}")
 
 
-def render_html(paragraphs: dict[str, str], date_label: str) -> str:
-    sections_html = "\n".join(
-        f"    <section>\n      <h2>{html.escape(topic)}</h2>\n      {format_paragraphs(paragraphs[topic])}\n    </section>"
-        for topic in TOPICS
+def sanitize_and_render_paragraphs(raw_text: str, allowed_urls: set[str]) -> str:
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", raw_text) if p.strip()]
+    rendered: list[str] = []
+
+    link_pattern = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+
+    for para in paragraphs:
+        parts: list[str] = []
+        last_idx = 0
+
+        for match in link_pattern.finditer(para):
+            parts.append(html.escape(para[last_idx : match.start()]))
+            label = html.escape(match.group(1))
+            url = match.group(2).strip()
+
+            if url in allowed_urls:
+                safe_url = html.escape(url, quote=True)
+                parts.append(
+                    f'<a href="{safe_url}" target="_blank" rel="noopener noreferrer">{label}</a>'
+                )
+            else:
+                parts.append(label)
+
+            last_idx = match.end()
+
+        parts.append(html.escape(para[last_idx:]))
+        rendered.append(f"<p>{''.join(parts)}</p>")
+
+    return "\n        ".join(rendered)
+
+
+def build_html(sections: list[tuple[str, str]]) -> str:
+    now_utc = datetime.now(timezone.utc)
+    date_label = now_utc.strftime("%A, %d %B %Y")
+    timestamp_label = now_utc.strftime("%Y-%m-%d %H:%M UTC")
+
+    sections_html = "\n\n".join(
+        f"""    <section class="topic">
+      <h2>{html.escape(topic)}</h2>
+      <div class="summary">
+        {body_html}
+      </div>
+    </section>"""
+        for topic, body_html in sections
     )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morning Digest — {html.escape(date_label)}</title>
   <style>
     :root {{
       color-scheme: light dark;
       --bg: #ffffff;
-      --fg: #18181b;
-      --muted: #52525b;
-      --link: #1d4ed8;
+      --fg: #111111;
+      --muted: #666666;
+      --border: #e2e2e2;
+      --link: #0b57d0;
     }}
     @media (prefers-color-scheme: dark) {{
       :root {{
-        --bg: #111113;
-        --fg: #f4f4f5;
-        --muted: #a1a1aa;
-        --link: #93c5fd;
+        --bg: #0f0f0f;
+        --fg: #e8e8e8;
+        --muted: #8e8e8e;
+        --border: #262626;
+        --link: #7cacf8;
       }}
+    }}
+    * {{
+      box-sizing: border-box;
     }}
     body {{
       margin: 0;
       padding: 2.5rem 1.25rem 4rem;
       background: var(--bg);
       color: var(--fg);
-      font-family: ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size: 14px;
       line-height: 1.7;
     }}
     main {{
@@ -234,64 +249,113 @@ def render_html(paragraphs: dict[str, str], date_label: str) -> str:
       margin: 0 auto;
     }}
     header {{
+      padding-bottom: 1.25rem;
       margin-bottom: 2rem;
+      border-bottom: 1px solid var(--border);
     }}
-    time {{
+    h1 {{
+      margin: 0 0 0.25rem;
+      font-size: 1.15rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }}
+    .meta {{
       color: var(--muted);
       font-size: 0.85rem;
     }}
-    section {{
-      margin-bottom: 2.1rem;
+    .topic {{
+      margin-bottom: 2.25rem;
+      padding-bottom: 1.75rem;
+      border-bottom: 1px solid var(--border);
+    }}
+    .topic:last-of-type {{
+      border-bottom: none;
     }}
     h2 {{
-      margin: 0 0 0.55rem;
-      font-size: 0.95rem;
-      font-weight: 700;
-      letter-spacing: 0.03em;
-    }}
-    p {{
       margin: 0 0 0.85rem;
       font-size: 0.95rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
     }}
-    p:last-child {{
+    .summary p {{
+      margin: 0 0 1rem;
+    }}
+    .summary p:last-child {{
       margin-bottom: 0;
     }}
     a {{
       color: var(--link);
       text-decoration: underline;
-      text-underline-offset: 3px;
+      text-underline-offset: 2px;
+    }}
+    a:hover {{
+      opacity: 0.8;
+    }}
+    footer {{
+      margin-top: 2.5rem;
+      color: var(--muted);
+      font-size: 0.8rem;
     }}
   </style>
 </head>
 <body>
   <main>
     <header>
-      <time>{html.escape(date_label)}</time>
+      <h1>MORNING DIGEST</h1>
+      <div class="meta">{html.escape(date_label)} · Generated {html.escape(timestamp_label)}</div>
     </header>
+
 {sections_html}
+
+    <footer>
+      Automated briefing · Grounded in source RSS feeds
+    </footer>
   </main>
 </body>
 </html>
 """
 
 
+def upload_to_neocities(local_path: Path, remote_path: str) -> None:
+    with local_path.open("rb") as f:
+        resp = requests.post(
+            "https://neocities.org/api/upload",
+            headers={"Authorization": f"Bearer {NEOCITIES_API_KEY}"},
+            files={remote_path: f},
+            timeout=30,
+        )
+    if not resp.ok:
+        raise RuntimeError(
+            f"Neocities upload failed ({resp.status_code}): {resp.text}"
+        )
+    print(f"[info] Uploaded {local_path} -> Neocities:/{remote_path}")
+
+
 def main() -> None:
-    feeds_config = json.loads(FEEDS_PATH.read_text(encoding="utf-8"))
-    date_label = datetime.now(timezone.utc).strftime("%A, %d %B %Y")
+    feeds = load_feeds()
+    sections: list[tuple[str, str]] = []
 
-    grouped_items: dict[str, list[dict[str, str]]] = {}
-    for topic in TOPICS:
-        urls = feeds_config.get(topic, [])
-        grouped_items[topic] = fetch_topic_items(urls)
-        print(f"[info] {topic}: collected {len(grouped_items[topic])} items")
+    for topic, urls in feeds.items():
+        items = collect_topic_items(topic, urls)
+        if not items:
+            sections.append((topic, "<p>No recent items collected for this section.</p>"))
+            continue
 
-    summaries = generate_summaries(grouped_items, date_label)
-    html_output = render_html(summaries, date_label)
+        allowed_urls = {item["link"] for item in items}
+        prompt = build_prompt(topic, items)
+        summary_md = call_gemini_with_retry(prompt)
+        summary_html = sanitize_and_render_paragraphs(summary_md, allowed_urls)
+        sections.append((topic, summary_html))
 
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    html_output = build_html(sections)
     OUTPUT_HTML.write_text(html_output, encoding="utf-8")
     print(f"[info] Wrote {OUTPUT_HTML}")
+
+    upload_to_neocities(OUTPUT_HTML, "digest.html")
 
 
 if __name__ == "__main__":
     main()
+
