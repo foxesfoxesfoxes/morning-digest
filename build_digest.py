@@ -14,7 +14,7 @@ MODEL_ID = "gemini-3.8-flash"
 FALLBACK_MODELS = ["gemini-3.6-flash"]
 
 FEEDS_PATH = Path("feeds.json")
-OUTPUT_DIR = Path("public")
+OUTPUT_DIR = Path(".")
 OUTPUT_HTML = OUTPUT_DIR / "index.html"
 
 TOPICS = [
