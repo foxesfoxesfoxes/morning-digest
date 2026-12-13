@@ -1,26 +1,13 @@
-name: Morning News Digest to GitHub Pages
+name: Morning News Digest to Neocities
 
 on:
   schedule:
-    # 06:30 UTC = 06:30 GMT (winter) / 07:30 BST (summer)
     - cron: "30 6 * * *"
   workflow_dispatch:
-
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
 
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -33,20 +20,14 @@ jobs:
       - name: Install dependencies
         run: pip install feedparser requests
 
-      - name: Build index.html
+      - name: Build digest HTML
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          python build_digest.py
-          mkdir -p public
-          mv index.html public/index.html
-          ls -la public
+        run: python build_digest.py
 
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v5
+      - name: Deploy to Neocities
+        uses: bcomnes/deploy-to-neocities@v1.4.0
         with:
-          path: public
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v5
+          api_key: ${{ secrets.NEOCITIES_API_KEY }}
+          dist_dir: public
+          cleanup: false
