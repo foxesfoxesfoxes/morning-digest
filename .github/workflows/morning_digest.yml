@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-and-deploy:
+  build-and-upload:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -20,15 +20,9 @@ jobs:
       - name: Install dependencies
         run: pip install feedparser requests
 
-      - name: Build digest HTML
+      - name: Build and upload digest.html
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NEOCITIES_API_KEY: ${{ secrets.NEOCITIES_API_KEY }}
         run: python build_digest.py
-
-      - name: Deploy to Neocities
-        uses: bcomnes/deploy-to-neocities@v3.0.7
-        with:
-          api_key: ${{ secrets.NEOCITIES_API_KEY }}
-          dist_dir: public
-          cleanup: false
 
