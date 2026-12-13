@@ -1,15 +1,22 @@
-import datetime as dt
 import html
 import json
 import os
 import re
-import time
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
-from zoneinfo import ZoneInfo
 
 import feedparser
 import requests
+
+GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+MODEL_ID = "gemini-3.8-flash"
+GEMINI_ENDPOINT = (
+    f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL_ID}:generateContent"
+)
+
+FEEDS_PATH = Path("feeds.json")
+OUTPUT_DIR = Path("public")
+OUTPUT_HTML = OUTPUT_DIR / "index.html"
 
 TOPICS = [
     "US News",
@@ -21,151 +28,136 @@ TOPICS = [
     "Tech",
 ]
 
-LOOKBACK_HOURS = 36
-MAX_ITEMS_PER_TOPIC = 8
-GEMINI_MODEL = "gemini-3.8-flash"
+MAX_ITEMS_PER_FEED = 6
+MAX_ITEMS_PER_TOPIC = 25
+REQUEST_TIMEOUT = 15
+USER_AGENT = "MorningDigestBot/1.0 (+https://github.com)"
 
 
-def entry_timestamp(entry: Any) -> float | None:
-    for attr in ("published_parsed", "updated_parsed"):
-        parsed = getattr(entry, attr, None)
-        if parsed:
-            return time.mktime(parsed)
-    return None
+def clean_text(raw: str, max_len: int = 320) -> str:
+    if not raw:
+        return ""
+    text = re.sub(r"<[^>]+>", " ", raw)
+    text = html.unescape(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > max_len:
+        text = text[: max_len - 1].rsplit(" ", 1)[0] + "…"
+    return text
 
 
-def fetch_topic_items(feed_urls: list[str], cutoff_ts: float) -> list[dict[str, str]]:
+def fetch_topic_items(feed_urls: list[str]) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
-    seen_links: set[str] = set()
+    seen_urls: set[str] = set()
 
     for url in feed_urls:
-        feed = feedparser.parse(url)
-        feed_title = (feed.feed.get("title") or url).strip()
+        try:
+            resp = requests.get(
+                url,
+                headers={"User-Agent": USER_AGENT},
+                timeout=REQUEST_TIMEOUT,
+            )
+            resp.raise_for_status()
+            parsed = feedparser.parse(resp.content)
+        except Exception as exc:
+            print(f"[warn] Failed to fetch {url}: {exc}")
+            continue
 
-        for entry in feed.entries[:25]:
+        for entry in parsed.entries[:MAX_ITEMS_PER_FEED]:
             link = (entry.get("link") or "").strip()
-            title = re.sub(r"\s+", " ", (entry.get("title") or "").strip())
-            if not link or not title or link in seen_links:
+            title = clean_text(entry.get("title") or "", max_len=180)
+            if not link or not title or link in seen_urls:
                 continue
 
-            ts = entry_timestamp(entry)
-            if ts is not None and ts < cutoff_ts:
-                continue
-
-            summary = re.sub(r"<[^>]+>", " ", entry.get("summary") or "")
-            summary = re.sub(r"\s+", " ", summary).strip()[:220]
-
-            seen_links.add(link)
+            summary = clean_text(
+                entry.get("summary") or entry.get("description") or "",
+                max_len=320,
+            )
+            seen_urls.add(link)
             items.append(
                 {
                     "title": title,
-                    "link": link,
-                    "source": feed_title,
+                    "url": link,
                     "summary": summary,
                 }
             )
+
             if len(items) >= MAX_ITEMS_PER_TOPIC:
                 return items
 
     return items
 
 
-def sanitize_paragraph_html(raw_html: str, allowed_urls: set[str]) -> str:
-    """Allow only clean <a href="..."> links from the fetched items; strip other tags."""
-    # Convert Markdown links [text](url) if the model outputs any
-    text = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", r'<a href="\2">\1</a>', raw_html)
-
-    # Extract valid <a href="...">...</a> tags into placeholders
-    anchors: list[str] = []
-
-    def stash_anchor(match: re.Match[str]) -> str:
-        href = match.group(1).strip()
-        label = re.sub(r"<[^>]+>", "", match.group(2)).strip()
-        if href in allowed_urls and label:
-            safe_href = html.escape(href, quote=True)
-            safe_label = html.escape(label)
-            token = f"@@ANCHOR{len(anchors)}@@"
-            anchors.append(f'<a href="{safe_href}" target="_blank" rel="noopener noreferrer">{safe_label}</a>')
-            return token
-        return html.escape(label)
-
-    text = re.sub(
-        r'<a\s+[^>]*href=["\'](https?://[^"\']+)["\'][^>]*>(.*?)</a>',
-        stash_anchor,
-        text,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-
-    # Strip any remaining HTML tags and escape plain text
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    escaped = html.escape(text)
-
-    # Restore sanitized anchor tags
-    for idx, anchor_html in enumerate(anchors):
-        escaped = escaped.replace(f"@@ANCHOR{idx}@@", anchor_html)
-
-    return escaped
-
-
-def generate_topic_paragraphs(
-    api_key: str,
-    grouped_items: dict[str, list[dict[str, str]]],
-    date_label: str,
+def generate_summaries(
+    grouped_items: dict[str, list[dict[str, str]]], date_label: str
 ) -> dict[str, str]:
-    allowed_urls = {
-        item["link"]
-        for items in grouped_items.values()
-        for item in items
-    }
-
     prompt = (
         f"Today is {date_label}. Using ONLY the provided RSS items for each topic, "
-        "write ONE concise, informative paragraph (5-6 sentences covering key facts, context and implications) summarizing the main news "
-        "for each of the 7 topics. Include 1-3 inline HTML links (<a href=\"...\">anchor text</a>) "
+        "write a thorough, informative briefing summarizing the main news for each of the 7 topics. "
+        "Do not restrict yourself to a single paragraph: write as much as needed (typically 2 to 4 concise paragraphs) "
+        "so major stories get proper context, key facts, and clear implications. "
+        "Group related stories together logically rather than listing every headline one by one. "
+        "Separate paragraphs within each topic with a blank line (\\n\\n). "
+        "Do not use bullet points, markdown headings, or bold headers. "
+        'Include inline HTML links (<a href="...">anchor text</a>) where helpful, '
         "using ONLY exact URLs from that topic's items. Do not invent facts or URLs. "
-        "If a topic has few items, summarize what is available accurately in one paragraph.\n\n"
+        "If a topic has few items, summarize what is available accurately without padding.\n\n"
         f"ITEMS BY TOPIC:\n{json.dumps(grouped_items, indent=2)}"
     )
 
     response_schema = {
         "type": "OBJECT",
-        "properties": {topic: {"type": "STRING"} for topic in TOPICS},
+        "properties": {
+            topic: {"type": "STRING"} for topic in TOPICS
+        },
         "required": TOPICS,
+        "propertyOrdering": TOPICS,
     }
 
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
     payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": prompt}],
+            }
+        ],
         "generationConfig": {
             "responseMimeType": "application/json",
             "responseSchema": response_schema,
-            "temperature": 0.3,
         },
     }
 
     resp = requests.post(
-        endpoint,
-        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+        f"{GEMINI_ENDPOINT}?key={GEMINI_API_KEY}",
         json=payload,
-        timeout=60,
+        timeout=90,
     )
-    resp.raise_for_status()
+    if not resp.ok:
+        raise RuntimeError(f"Gemini API error {resp.status_code}: {resp.text}")
+
     data = resp.json()
+    try:
+        raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError) as exc:
+        raise RuntimeError(f"Unexpected Gemini response structure: {data}") from exc
 
-    raw_json_text = data["candidates"][0]["content"]["parts"][0]["text"]
-    parsed = json.loads(raw_json_text)
-
-    paragraphs: dict[str, str] = {}
+    parsed = json.loads(raw_text)
+    result: dict[str, str] = {}
     for topic in TOPICS:
-        raw_para = parsed.get(topic, "")
-        paragraphs[topic] = sanitize_paragraph_html(raw_para, allowed_urls)
-    return paragraphs
+        content = (parsed.get(topic) or "").strip()
+        result[topic] = content or "No major updates available from today's feeds."
+    return result
+
+
+def format_paragraphs(text: str) -> str:
+    blocks = [block.strip() for block in text.strip().split("\n\n") if block.strip()]
+    if not blocks:
+        return "<p>No major updates available from today's feeds.</p>"
+    return "\n      ".join(f"<p>{block}</p>" for block in blocks)
 
 
 def render_html(paragraphs: dict[str, str], date_label: str) -> str:
     sections_html = "\n".join(
-        f"    <section>\n      <h2>{html.escape(topic)}</h2>\n      <p>{paragraphs[topic]}</p>\n    </section>"
+        f"    <section>\n      <h2>{html.escape(topic)}</h2>\n      {format_paragraphs(paragraphs[topic])}\n    </section>"
         for topic in TOPICS
     )
 
@@ -211,17 +203,20 @@ def render_html(paragraphs: dict[str, str], date_label: str) -> str:
       font-size: 0.85rem;
     }}
     section {{
-      margin-bottom: 1.85rem;
+      margin-bottom: 2.1rem;
     }}
     h2 {{
-      margin: 0 0 0.45rem;
+      margin: 0 0 0.55rem;
       font-size: 0.95rem;
       font-weight: 700;
       letter-spacing: 0.03em;
     }}
     p {{
-      margin: 0;
+      margin: 0 0 0.85rem;
       font-size: 0.95rem;
+    }}
+    p:last-child {{
+      margin-bottom: 0;
     }}
     a {{
       color: var(--link);
@@ -242,27 +237,22 @@ def render_html(paragraphs: dict[str, str], date_label: str) -> str:
 """
 
 
-
 def main() -> None:
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        raise RuntimeError("Missing GEMINI_API_KEY environment variable.")
+    feeds_config = json.loads(FEEDS_PATH.read_text(encoding="utf-8"))
+    date_label = datetime.now(timezone.utc).strftime("%A, %d %B %Y")
 
-    feeds_path = Path("feeds.json")
-    feeds_config = json.loads(feeds_path.read_text(encoding="utf-8"))
+    grouped_items: dict[str, list[dict[str, str]]] = {}
+    for topic in TOPICS:
+        urls = feeds_config.get(topic, [])
+        grouped_items[topic] = fetch_topic_items(urls)
+        print(f"[info] {topic}: collected {len(grouped_items[topic])} items")
 
-    now_uk = dt.datetime.now(ZoneInfo("Europe/London"))
-    date_label = now_uk.strftime("%A, %d %B %Y")
-    cutoff_ts = (now_uk - dt.timedelta(hours=LOOKBACK_HOURS)).timestamp()
+    summaries = generate_summaries(grouped_items, date_label)
+    html_output = render_html(summaries, date_label)
 
-    grouped_items = {
-        topic: fetch_topic_items(feeds_config.get(topic, []), cutoff_ts)
-        for topic in TOPICS
-    }
-
-    paragraphs = generate_topic_paragraphs(api_key, grouped_items, date_label)
-    page_html = render_html(paragraphs, date_label)
-    Path("index.html").write_text(page_html, encoding="utf-8")
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_HTML.write_text(html_output, encoding="utf-8")
+    print(f"[info] Wrote {OUTPUT_HTML}")
 
 
 if __name__ == "__main__":
