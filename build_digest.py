@@ -2,6 +2,7 @@ import html
 import json
 import os
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -10,14 +11,11 @@ import requests
 
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 MODEL_ID = "gemini-3.8-flash"
-GEMINI_ENDPOINT = (
-    f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL_ID}:generateContent"
-)
+FALLBACK_MODELS = ["gemini-3.6-flash"]
 
 FEEDS_PATH = Path("feeds.json")
-OUTPUT_DIR = Path(".")
+OUTPUT_DIR = Path("public")
 OUTPUT_HTML = OUTPUT_DIR / "index.html"
-
 
 TOPICS = [
     "US News",
@@ -32,7 +30,9 @@ TOPICS = [
 MAX_ITEMS_PER_FEED = 6
 MAX_ITEMS_PER_TOPIC = 25
 REQUEST_TIMEOUT = 15
+GEMINI_TIMEOUT = 90
 USER_AGENT = "MorningDigestBot/1.0 (+https://github.com)"
+TRANSIENT_STATUS_CODES = {429, 500, 502, 503, 504}
 
 
 def clean_text(raw: str, max_len: int = 320) -> str:
@@ -88,6 +88,53 @@ def fetch_topic_items(feed_urls: list[str]) -> list[dict[str, str]]:
     return items
 
 
+def request_gemini_with_retries(payload: dict) -> dict:
+    models_to_try = [MODEL_ID, *FALLBACK_MODELS]
+    last_error = ""
+
+    for model_name in models_to_try:
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_name}:generateContent?key={GEMINI_API_KEY}"
+        )
+        for attempt in range(1, 4):
+            try:
+                resp = requests.post(endpoint, json=payload, timeout=GEMINI_TIMEOUT)
+            except requests.RequestException as exc:
+                last_error = f"Gemini request error ({model_name}): {exc}"
+                if attempt < 3:
+                    wait_seconds = 5 * (2 ** (attempt - 1))
+                    print(
+                        f"[warn] {last_error} — retrying in {wait_seconds}s "
+                        f"(attempt {attempt}/3)"
+                    )
+                    time.sleep(wait_seconds)
+                    continue
+                print(f"[warn] {last_error}")
+                break
+
+            if resp.ok:
+                if model_name != MODEL_ID:
+                    print(f"[info] Generated summaries using fallback model {model_name}")
+                return resp.json()
+
+            last_error = (
+                f"Gemini API error {resp.status_code} ({model_name}): {resp.text}"
+            )
+            if resp.status_code in TRANSIENT_STATUS_CODES and attempt < 3:
+                wait_seconds = 5 * (2 ** (attempt - 1))
+                print(
+                    f"[warn] {last_error} — retrying in {wait_seconds}s "
+                    f"(attempt {attempt}/3)"
+                )
+                time.sleep(wait_seconds)
+            else:
+                print(f"[warn] {last_error}")
+                break
+
+    raise RuntimeError(last_error or "Gemini API failed after retries")
+
+
 def generate_summaries(
     grouped_items: dict[str, list[dict[str, str]]], date_label: str
 ) -> dict[str, str]:
@@ -107,9 +154,7 @@ def generate_summaries(
 
     response_schema = {
         "type": "OBJECT",
-        "properties": {
-            topic: {"type": "STRING"} for topic in TOPICS
-        },
+        "properties": {topic: {"type": "STRING"} for topic in TOPICS},
         "required": TOPICS,
         "propertyOrdering": TOPICS,
     }
@@ -127,15 +172,7 @@ def generate_summaries(
         },
     }
 
-    resp = requests.post(
-        f"{GEMINI_ENDPOINT}?key={GEMINI_API_KEY}",
-        json=payload,
-        timeout=90,
-    )
-    if not resp.ok:
-        raise RuntimeError(f"Gemini API error {resp.status_code}: {resp.text}")
-
-    data = resp.json()
+    data = request_gemini_with_retries(payload)
     try:
         raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
     except (KeyError, IndexError) as exc:
