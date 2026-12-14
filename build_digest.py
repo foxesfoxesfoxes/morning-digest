@@ -18,13 +18,18 @@ NEOCITIES_API_KEY = os.environ["NEOCITIES_API_KEY"]
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODELS = [
-    "qwen/qwen3.8-27b:free",
-    "google/gemma-4-26b-a4b-it:free",
     "openrouter/free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "particle-ai/particle-1:free",
 ]
+
+DEAD_MODELS: set[str] = set()
 
 FEED_TIMEOUT_SECONDS = 15
 LLM_TIMEOUT_SECONDS = 15
+TOPIC_DELAY_SECONDS = 1.5
 MAX_ITEMS_PER_TOPIC = 25
 RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
@@ -125,6 +130,9 @@ def call_openrouter_with_fallback(topic: str, prompt: str) -> str:
     last_error: Exception | None = None
 
     for model in MODELS:
+        if model in DEAD_MODELS:
+            continue
+
         payload: dict[str, Any] = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
@@ -139,6 +147,15 @@ def call_openrouter_with_fallback(topic: str, prompt: str) -> str:
                 json=payload,
                 timeout=LLM_TIMEOUT_SECONDS,
             )
+            if resp.status_code == 404:
+                DEAD_MODELS.add(model)
+                last_error = RuntimeError(f"{model} returned 404 Not Found")
+                print(
+                    f"[warn] {topic}: {model} returned 404; disabling for rest of run...",
+                    flush=True,
+                )
+                continue
+
             if resp.status_code in RETRYABLE_STATUS_CODES:
                 last_error = RuntimeError(f"{model} returned HTTP {resp.status_code}")
                 print(
@@ -146,7 +163,7 @@ def call_openrouter_with_fallback(topic: str, prompt: str) -> str:
                     f"moving to next model...",
                     flush=True,
                 )
-                time.sleep(1)
+                time.sleep(1.5)
                 continue
 
             resp.raise_for_status()
@@ -169,7 +186,7 @@ def call_openrouter_with_fallback(topic: str, prompt: str) -> str:
                 f"[warn] {topic}: {model} error ({exc}); moving to next model...",
                 flush=True,
             )
-            time.sleep(1)
+            time.sleep(1.5)
         except Exception as exc:
             last_error = exc
             print(
@@ -354,23 +371,26 @@ def upload_to_neocities(local_path: Path, remote_path: str) -> None:
 def main() -> None:
     feeds = load_feeds()
     sections: list[tuple[str, str]] = []
+    topics = list(feeds.items())
 
-    for topic, urls in feeds.items():
+    for idx, (topic, urls) in enumerate(topics):
         items = collect_topic_items(topic, urls)
         if not items:
             sections.append((topic, "<p>No recent items collected for this section.</p>"))
-            continue
+        else:
+            allowed_urls = {item["link"] for item in items}
+            prompt = build_prompt(topic, items)
+            try:
+                summary_md = call_openrouter_with_fallback(topic, prompt)
+                summary_html = sanitize_and_render_paragraphs(summary_md, allowed_urls)
+            except Exception as exc:
+                print(f"[error] {topic}: summary generation failed: {exc}", flush=True)
+                summary_html = "<p>Briefing temporarily unavailable for this section.</p>"
 
-        allowed_urls = {item["link"] for item in items}
-        prompt = build_prompt(topic, items)
-        try:
-            summary_md = call_openrouter_with_fallback(topic, prompt)
-            summary_html = sanitize_and_render_paragraphs(summary_md, allowed_urls)
-        except Exception as exc:
-            print(f"[error] {topic}: summary generation failed: {exc}", flush=True)
-            summary_html = "<p>Briefing temporarily unavailable for this section.</p>"
+            sections.append((topic, summary_html))
 
-        sections.append((topic, summary_html))
+        if idx < len(topics) - 1:
+            time.sleep(TOPIC_DELAY_SECONDS)
 
     html_output = build_html(sections)
     OUTPUT_HTML.write_text(html_output, encoding="utf-8")
@@ -381,3 +401,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
