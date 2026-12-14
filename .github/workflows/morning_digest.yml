@@ -2,7 +2,7 @@ name: Morning News Digest to Neocities
 
 on:
   schedule:
-    - cron: "30 6 * * *"
+    - cron: "13 5 * * *"
   workflow_dispatch:
 
 jobs:
@@ -22,7 +22,6 @@ jobs:
 
       - name: Build and upload digest.html
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           NEOCITIES_API_KEY: ${{ secrets.NEOCITIES_API_KEY }}
         run: python build_digest.py
-
