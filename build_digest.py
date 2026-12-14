@@ -13,12 +13,20 @@ import requests
 FEEDS_FILE = Path("feeds.json")
 OUTPUT_HTML = Path("digest.html")
 
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"]
 NEOCITIES_API_KEY = os.environ["NEOCITIES_API_KEY"]
 
-MODELS = ["gemini-3.8-flash", "gemini-3.6-flash"]
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+MODELS = [
+    "qwen/qwen3.8-27b:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "openrouter/free",
+]
+
+FEED_TIMEOUT_SECONDS = 15
+LLM_TIMEOUT_SECONDS = 25
 MAX_ITEMS_PER_TOPIC = 25
-RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
 
 def load_feeds() -> dict[str, list[str]]:
@@ -33,7 +41,18 @@ def collect_topic_items(topic: str, urls: list[str]) -> list[dict[str, str]]:
     seen_links: set[str] = set()
 
     for feed_url in urls:
-        parsed = feedparser.parse(feed_url)
+        try:
+            resp = requests.get(
+                feed_url,
+                timeout=FEED_TIMEOUT_SECONDS,
+                headers={"User-Agent": "MorningDigestBot/1.0"},
+            )
+            resp.raise_for_status()
+            parsed = feedparser.parse(resp.content)
+        except requests.RequestException as exc:
+            print(f"[warn] {topic}: feed failed ({feed_url}): {exc}")
+            continue
+
         source_title = (parsed.feed.get("title") or feed_url).strip()
 
         for entry in parsed.entries:
@@ -42,19 +61,11 @@ def collect_topic_items(topic: str, urls: list[str]) -> list[dict[str, str]]:
             if not link or not title or link in seen_links:
                 continue
 
-            summary_raw = (
-                entry.get("summary")
-                or entry.get("description")
-                or ""
-            )
+            summary_raw = entry.get("summary") or entry.get("description") or ""
             summary_clean = re.sub(r"<[^>]+>", " ", summary_raw)
             summary_clean = re.sub(r"\s+", " ", summary_clean).strip()
 
-            published = (
-                entry.get("published")
-                or entry.get("updated")
-                or ""
-            ).strip()
+            published = (entry.get("published") or entry.get("updated") or "").strip()
 
             seen_links.add(link)
             items.append(
@@ -104,41 +115,47 @@ ARTICLES:
 """
 
 
-def call_gemini_with_retry(prompt: str) -> str:
+def call_openrouter_with_fallback(prompt: str) -> str:
+    headers = {
+        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://github.com/",
+        "X-Title": "Morning Digest",
+    }
     last_error: Exception | None = None
 
     for model in MODELS:
-        endpoint = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent?key={GEMINI_API_KEY}"
-        )
-        payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0.3,
-            },
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.3,
         }
 
-        for attempt in range(1, 5):
+        for attempt in range(1, 3):
             try:
-                resp = requests.post(endpoint, json=payload, timeout=60)
+                resp = requests.post(
+                    OPENROUTER_URL,
+                    headers=headers,
+                    json=payload,
+                    timeout=LLM_TIMEOUT_SECONDS,
+                )
                 if resp.status_code in RETRYABLE_STATUS_CODES:
-                    wait = 2 ** attempt
+                    wait = 2 * attempt
                     print(
                         f"[warn] {model} returned {resp.status_code}; "
-                        f"retrying in {wait}s (attempt {attempt}/4)..."
+                        f"retrying in {wait}s (attempt {attempt}/2)..."
                     )
                     time.sleep(wait)
                     continue
 
                 resp.raise_for_status()
                 data: dict[str, Any] = resp.json()
-                candidates = data.get("candidates") or []
-                if not candidates:
-                    raise RuntimeError(f"No candidates returned from {model}: {data}")
+                choices = data.get("choices") or []
+                if not choices:
+                    raise RuntimeError(f"No choices returned from {model}: {data}")
 
-                parts = candidates[0].get("content", {}).get("parts") or []
-                text = "".join(p.get("text", "") for p in parts).strip()
+                content = (choices[0].get("message") or {}).get("content") or ""
+                text = content.strip()
                 if not text:
                     raise RuntimeError(f"Empty response text from {model}")
 
@@ -148,18 +165,18 @@ def call_gemini_with_retry(prompt: str) -> str:
                 last_error = exc
                 status = getattr(exc.response, "status_code", None)
                 if status in RETRYABLE_STATUS_CODES or status is None:
-                    wait = 2 ** attempt
+                    wait = 2 * attempt
                     print(
                         f"[warn] {model} request error ({exc}); "
-                        f"retrying in {wait}s (attempt {attempt}/4)..."
+                        f"retrying in {wait}s (attempt {attempt}/2)..."
                     )
                     time.sleep(wait)
                     continue
-                raise
+                break
 
-        print(f"[warn] Falling back from {model} to next model...")
+        print(f"[warn] Moving past {model} to next model...")
 
-    raise RuntimeError(f"All Gemini models failed. Last error: {last_error}")
+    raise RuntimeError(f"All OpenRouter models failed. Last error: {last_error}")
 
 
 def sanitize_and_render_paragraphs(raw_text: str, allowed_urls: set[str]) -> str:
@@ -345,8 +362,13 @@ def main() -> None:
 
         allowed_urls = {item["link"] for item in items}
         prompt = build_prompt(topic, items)
-        summary_md = call_gemini_with_retry(prompt)
-        summary_html = sanitize_and_render_paragraphs(summary_md, allowed_urls)
+        try:
+            summary_md = call_openrouter_with_fallback(prompt)
+            summary_html = sanitize_and_render_paragraphs(summary_md, allowed_urls)
+        except Exception as exc:
+            print(f"[error] {topic}: summary generation failed: {exc}")
+            summary_html = "<p>Briefing temporarily unavailable for this section.</p>"
+
         sections.append((topic, summary_html))
 
     html_output = build_html(sections)
@@ -358,4 +380,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
