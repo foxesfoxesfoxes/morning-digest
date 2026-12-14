@@ -24,4 +24,4 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           NEOCITIES_API_KEY: ${{ secrets.NEOCITIES_API_KEY }}
-        run: python build_digest.py
+        run: python -u build_digest.py
