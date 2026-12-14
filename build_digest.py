@@ -24,7 +24,7 @@ MODELS = [
 ]
 
 FEED_TIMEOUT_SECONDS = 15
-LLM_TIMEOUT_SECONDS = 25
+LLM_TIMEOUT_SECONDS = 15
 MAX_ITEMS_PER_TOPIC = 25
 RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
@@ -50,7 +50,7 @@ def collect_topic_items(topic: str, urls: list[str]) -> list[dict[str, str]]:
             resp.raise_for_status()
             parsed = feedparser.parse(resp.content)
         except requests.RequestException as exc:
-            print(f"[warn] {topic}: feed failed ({feed_url}): {exc}")
+            print(f"[warn] {topic}: feed failed ({feed_url}): {exc}", flush=True)
             continue
 
         source_title = (parsed.feed.get("title") or feed_url).strip()
@@ -83,7 +83,7 @@ def collect_topic_items(topic: str, urls: list[str]) -> list[dict[str, str]]:
         if len(items) >= MAX_ITEMS_PER_TOPIC:
             break
 
-    print(f"[info] {topic}: collected {len(items)} items")
+    print(f"[info] {topic}: collected {len(items)} items", flush=True)
     return items
 
 
@@ -115,7 +115,7 @@ ARTICLES:
 """
 
 
-def call_openrouter_with_fallback(prompt: str) -> str:
+def call_openrouter_with_fallback(topic: str, prompt: str) -> str:
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
         "Content-Type": "application/json",
@@ -131,52 +131,53 @@ def call_openrouter_with_fallback(prompt: str) -> str:
             "temperature": 0.3,
         }
 
-        for attempt in range(1, 3):
-            try:
-                resp = requests.post(
-                    OPENROUTER_URL,
-                    headers=headers,
-                    json=payload,
-                    timeout=LLM_TIMEOUT_SECONDS,
+        print(f"[info] {topic}: trying {model}...", flush=True)
+        try:
+            resp = requests.post(
+                OPENROUTER_URL,
+                headers=headers,
+                json=payload,
+                timeout=LLM_TIMEOUT_SECONDS,
+            )
+            if resp.status_code in RETRYABLE_STATUS_CODES:
+                last_error = RuntimeError(f"{model} returned HTTP {resp.status_code}")
+                print(
+                    f"[warn] {topic}: {model} returned {resp.status_code}; "
+                    f"moving to next model...",
+                    flush=True,
                 )
-                if resp.status_code in RETRYABLE_STATUS_CODES:
-                    wait = 2 * attempt
-                    print(
-                        f"[warn] {model} returned {resp.status_code}; "
-                        f"retrying in {wait}s (attempt {attempt}/2)..."
-                    )
-                    time.sleep(wait)
-                    continue
+                time.sleep(1)
+                continue
 
-                resp.raise_for_status()
-                data: dict[str, Any] = resp.json()
-                choices = data.get("choices") or []
-                if not choices:
-                    raise RuntimeError(f"No choices returned from {model}: {data}")
+            resp.raise_for_status()
+            data: dict[str, Any] = resp.json()
+            choices = data.get("choices") or []
+            if not choices:
+                raise RuntimeError(f"No choices returned from {model}: {data}")
 
-                content = (choices[0].get("message") or {}).get("content") or ""
-                text = content.strip()
-                if not text:
-                    raise RuntimeError(f"Empty response text from {model}")
+            content = (choices[0].get("message") or {}).get("content") or ""
+            text = content.strip()
+            if not text:
+                raise RuntimeError(f"Empty response text from {model}")
 
-                return text
+            print(f"[info] {topic}: succeeded via {model}", flush=True)
+            return text
 
-            except requests.RequestException as exc:
-                last_error = exc
-                status = getattr(exc.response, "status_code", None)
-                if status in RETRYABLE_STATUS_CODES or status is None:
-                    wait = 2 * attempt
-                    print(
-                        f"[warn] {model} request error ({exc}); "
-                        f"retrying in {wait}s (attempt {attempt}/2)..."
-                    )
-                    time.sleep(wait)
-                    continue
-                break
+        except requests.RequestException as exc:
+            last_error = exc
+            print(
+                f"[warn] {topic}: {model} error ({exc}); moving to next model...",
+                flush=True,
+            )
+            time.sleep(1)
+        except Exception as exc:
+            last_error = exc
+            print(
+                f"[warn] {topic}: {model} failed ({exc}); moving to next model...",
+                flush=True,
+            )
 
-        print(f"[warn] Moving past {model} to next model...")
-
-    raise RuntimeError(f"All OpenRouter models failed. Last error: {last_error}")
+    raise RuntimeError(f"All OpenRouter models failed for {topic}. Last error: {last_error}")
 
 
 def sanitize_and_render_paragraphs(raw_text: str, allowed_urls: set[str]) -> str:
@@ -347,7 +348,7 @@ def upload_to_neocities(local_path: Path, remote_path: str) -> None:
         raise RuntimeError(
             f"Neocities upload failed ({resp.status_code}): {resp.text}"
         )
-    print(f"[info] Uploaded {local_path} -> Neocities:/{remote_path}")
+    print(f"[info] Uploaded {local_path} -> Neocities:/{remote_path}", flush=True)
 
 
 def main() -> None:
@@ -363,17 +364,17 @@ def main() -> None:
         allowed_urls = {item["link"] for item in items}
         prompt = build_prompt(topic, items)
         try:
-            summary_md = call_openrouter_with_fallback(prompt)
+            summary_md = call_openrouter_with_fallback(topic, prompt)
             summary_html = sanitize_and_render_paragraphs(summary_md, allowed_urls)
         except Exception as exc:
-            print(f"[error] {topic}: summary generation failed: {exc}")
+            print(f"[error] {topic}: summary generation failed: {exc}", flush=True)
             summary_html = "<p>Briefing temporarily unavailable for this section.</p>"
 
         sections.append((topic, summary_html))
 
     html_output = build_html(sections)
     OUTPUT_HTML.write_text(html_output, encoding="utf-8")
-    print(f"[info] Wrote {OUTPUT_HTML}")
+    print(f"[info] Wrote {OUTPUT_HTML}", flush=True)
 
     upload_to_neocities(OUTPUT_HTML, "digest.html")
 
