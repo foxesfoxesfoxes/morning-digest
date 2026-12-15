@@ -104,13 +104,15 @@ def build_prompt(topic: str, items: list[dict[str, str]]) -> str:
 
     return f"""You are writing a sharp, high-signal morning news briefing for the topic: "{topic}".
 
-Synthesize the most important developments from the articles below into a cohesive, readable briefing.
+Summarize the 3 to 5 most significant stories from the articles below.
 
 CRITICAL RULES:
-1. Write 2 to 4 well-developed paragraphs (depending on how much substantive news is present), separated by double newlines (\\n\\n). Do NOT use bullet points, numbered lists, or markdown headings.
-2. Integrate inline markdown links naturally into the prose using the format [descriptive anchor text](URL).
-3. STRICT URL GROUNDING: Every single URL you include MUST be an exact, character-for-character match from the ALLOWED URLS list below. Never invent, shorten, modify, or guess URLs.
-4. Keep the tone objective, analytical, and concise—no filler introductions or sign-offs.
+1. NEVER mash unrelated stories into the same sentence or paragraph using fake transitions like "even as", "meanwhile", "in other news", or "amid".
+2. Only group two articles together if they genuinely cover the exact same event, policy, or ongoing story. Otherwise, give each distinct story its own separate, concise paragraph (1 to 3 sentences each), separated by double newlines (\\n\\n).
+3. Do NOT use bullet points, numbered lists, or markdown headings.
+4. Integrate inline markdown links naturally into the prose using the format [descriptive anchor text](URL).
+5. STRICT URL GROUNDING: Every single URL you include MUST be an exact, character-for-character match from the ALLOWED URLS list below. Never invent, shorten, modify, or guess URLs.
+6. Write in plain, direct journalistic prose. Skip filler adverbs like "Strategically," "Significantly," or "Notably."
 
 ALLOWED URLS:
 {chr(10).join(allowed_urls)}
@@ -118,6 +120,7 @@ ALLOWED URLS:
 ARTICLES:
 {articles_block}
 """
+
 
 
 def call_openrouter_with_fallback(topic: str, prompt: str) -> str:
